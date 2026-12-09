@@ -61,15 +61,30 @@ Deno.serve(async (req) => {
       // look back over a bounded window so we never spam very old contacts
       const windowStart = new Date(Date.now() - (hours * 3600 * 1000 + 14 * 24 * 3600 * 1000)).toISOString();
 
-      const { data: convs } = await supabase
-        .from("conversations")
-        .select("phone_number, direction, created_at, metadata")
-        .eq("user_id", userId)
-        .gte("created_at", windowStart)
-        .order("created_at", { ascending: false }) // NEWEST FIRST
-        .limit(3000); // increase limit just to be safe
+      // Paginate in 1,000-row batches so PostgREST's default 1,000-row limit doesn't
+      // silently truncate busy accounts inside the lookback window.
+      const convs: Array<{ phone_number: string; direction: string; created_at: string; metadata: any }> = [];
+      const pageSize = 1000;
+      for (let page = 0; page < 5; page++) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        const { data: batch, error: convErr } = await supabase
+          .from("conversations")
+          .select("phone_number, direction, created_at, metadata")
+          .eq("user_id", userId)
+          .gte("created_at", windowStart)
+          .order("created_at", { ascending: false }) // NEWEST FIRST
+          .range(from, to);
+        if (convErr) {
+          console.error("follow-up conv query error", userId, convErr.message);
+          break;
+        }
+        if (!batch?.length) break;
+        convs.push(...batch);
+        if (batch.length < pageSize) break;
+      }
 
-      if (!convs?.length) continue;
+      if (!convs.length) continue;
 
       // Aggregate per contact
       const perContact = new Map<string, { phone: string; lastInbound: string | null; followupAfter: boolean }>();
@@ -154,6 +169,7 @@ Deno.serve(async (req) => {
               "Content-Type": "application/json",
             },
             body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(30_000),
           });
           if (!res.ok) {
             console.error("follow-up send failed", entry.phone, (await res.text()).substring(0, 200));

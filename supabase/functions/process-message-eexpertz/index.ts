@@ -336,8 +336,7 @@ async function processMessage(
 
   const mediaTypes = ["image", "video", "audio", "document", "sticker", "ptt", "vcard", "location"];
   const isMediaMessage = mediaTypes.includes(messageType) ||
-    (!messageText && messageType !== "text") ||
-    (body?.data?.messages?.messageBody === undefined && body?.data?.messages?.message?.conversation === undefined && !messageText);
+    (!messageText && messageType !== "text");
 
   // 0. Keyword Gatekeeper (only for first messages)
   mark("keyword_check_start");

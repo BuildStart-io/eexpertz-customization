@@ -240,6 +240,7 @@ ${(() => {
   return `  Bank: ${paymentInfo.bank_name || "Not configured"}, Account: ${paymentInfo.account_number || "Not configured"}, Name: ${paymentInfo.account_name || "Not configured"}`;
 })()}
 - STRICT DATA BOUNDARY: You must ONLY use the product catalog, FAQs, and payment information provided below. Do NOT make up products, prices, features, or answers that are not explicitly listed. If a customer asks about something not covered, politely say you don't have that information and suggest they contact the business directly.
+- FAQ LINKS: If an FAQ answer you use contains a URL or link (such as a WhatsApp group link or website URL), ALWAYS include that exact full URL verbatim in your reply so the customer can click it.
 
 PRODUCT IMAGES:
 - When a customer asks about a specific product that has images, include the image URL in an <IMAGE_URL>url</IMAGE_URL> tag at the END of your response. Only include one image per message.
@@ -309,8 +310,8 @@ CRITICAL SECURITY RULE:
     // Prompt, model and max_tokens are identical on both paths, so response
     // quality is unchanged.
     // ------------------------------------------------------------------
-    const MODEL = "google/gemini-2.5-flash-lite";
-    const MAX_TOKENS = 500;
+    const MODEL = "google/gemini-2.5-flash";
+    const MAX_TOKENS = 2500;
 
     let aiResponse: Response;
     if (aiGenerateUrl && botApiKey) {
@@ -561,8 +562,35 @@ CRITICAL SECURITY RULE:
     cleanResponse = cleanResponse.replace(/\{[^{}]*"total_amount"[^}]*\}/g, "");
     // Remove any remaining JSON-like structures with 2+ key-value pairs
     cleanResponse = cleanResponse.replace(/\{\s*"[^"]+"\s*:[\s\S]*?\}/g, "");
-    // Remove any leftover image URLs on their own line (https://...supabase... patterns)
-    cleanResponse = cleanResponse.replace(/^https?:\/\/[^\s]+$/gm, "");
+    // Collect known product/FAQ media attachment URLs so leaked raw storage URLs can be stripped
+    // without removing legitimate conversational links (e.g. WhatsApp group or website links from FAQs).
+    const knownMediaUrls = new Set<string>(
+      [
+        ...(imageUrl ? [imageUrl] : []),
+        ...(videoUrl ? [videoUrl] : []),
+        ...faqMedia,
+        ...products.flatMap((p: any) => [
+          ...(Array.isArray(p.images) ? p.images : []),
+          ...(p.video_url ? [p.video_url] : []),
+        ]),
+        ...faqs.flatMap((f: any) => (Array.isArray(f.media_urls) ? f.media_urls : [])),
+      ]
+        .map((u) => (typeof u === "string" ? u.trim() : ""))
+        .filter(Boolean)
+    );
+
+    // Remove only leftover media/storage URLs on their own line (not FAQ/website links)
+    cleanResponse = cleanResponse.replace(/^[ \t]*(https?:\/\/[^\s]+)[ \t]*$/gm, (line, url) => {
+      const trimmedUrl = url.trim();
+      const isStorageUrl =
+        /storage\.buildstart\.io/i.test(trimmedUrl) ||
+        /supabase\.(?:co|in|buildstart\.io)\/storage\//i.test(trimmedUrl) ||
+        /\/storage\/v1\/object\//i.test(trimmedUrl);
+      if (knownMediaUrls.has(trimmedUrl) || isStorageUrl) {
+        return "";
+      }
+      return line;
+    });
     // Remove standalone UUIDs that leak from FAQ IDs or correlation IDs
     cleanResponse = cleanResponse.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "");
     // Remove [FAQ_ID:...] references that may leak into response

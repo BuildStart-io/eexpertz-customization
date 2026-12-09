@@ -131,6 +131,13 @@ serve(async (req) => {
     else if (wMsg.locationMessage) messageType = "location";
     else if (wp.hasMedia && !messageText) messageType = "image";
 
+    // Skip empty protocol/album wrapper events (e.g., WhatsApp albumMessage container)
+    // so they don't enqueue blank `[text]` items that trigger false receipt replies.
+    if (messageType === "text" && !messageText && !wp.hasMedia) {
+      console.log(`[${correlationId}] Skipping empty non-media message event`);
+      return new Response(JSON.stringify({ ok: true, skipped: "empty_non_media" }), { headers: jsonHeaders });
+    }
+
     const senderName = wp._data?.pushName || wp._data?.notifyName || wp.notifyName || "Unknown";
     const wahaMessageId = wp.id || wp._data?.key?.id || `${phoneNumber}-${Date.now()}`;
 

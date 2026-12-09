@@ -51,7 +51,38 @@ async function wahaFetch(path: string, body: any) {
       "Accept": "application/json",
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25_000),
   });
+}
+
+function isTransientWahaError(status: number, responseText: string): boolean {
+  if (status >= 500) {
+    return /Connection Closed|Connection Terminated|ECONNRESET|ETIMEDOUT|STARTING|428/i.test(responseText);
+  }
+  return status === 422 && /STARTING/i.test(responseText);
+}
+
+async function sendToWahaWithRetry(path: string, payload: Record<string, any>) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await wahaFetch(path, payload);
+      const responseText = await res.text();
+      if (!res.ok && attempt === 1 && isTransientWahaError(res.status, responseText)) {
+        console.warn(`Transient WAHA error [${res.status}], retrying once in 2s: ${responseText.substring(0, 160)}`);
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      return { res, responseText };
+    } catch (err) {
+      if (attempt === 1) {
+        console.warn(`WAHA fetch error, retrying once in 2s:`, (err as Error).message);
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("WAHA request exhausted retries");
 }
 
 serve(async (req) => {
@@ -87,7 +118,7 @@ serve(async (req) => {
 
     console.log(`Sending WhatsApp via WAHA session=${sessionName} to=${chatId}${url ? ` (${detectedType})` : ""}: ${(message || "").substring(0, 60)}`);
 
-    let res: Response;
+    let sendResult: { res: Response; responseText: string };
 
     if (url) {
       const fileName = filenameFromUrl(url);
@@ -96,24 +127,24 @@ serve(async (req) => {
 
       switch (detectedType) {
         case "video":
-          res = await wahaFetch("/api/sendVideo", { session: sessionName, chatId, file, caption });
+          sendResult = await sendToWahaWithRetry("/api/sendVideo", { session: sessionName, chatId, file, caption });
           break;
         case "audio":
-          res = await wahaFetch("/api/sendVoice", { session: sessionName, chatId, file });
+          sendResult = await sendToWahaWithRetry("/api/sendVoice", { session: sessionName, chatId, file });
           break;
         case "document":
-          res = await wahaFetch("/api/sendFile", { session: sessionName, chatId, file, caption });
+          sendResult = await sendToWahaWithRetry("/api/sendFile", { session: sessionName, chatId, file, caption });
           break;
         case "image":
         default:
-          res = await wahaFetch("/api/sendImage", { session: sessionName, chatId, file, caption });
+          sendResult = await sendToWahaWithRetry("/api/sendImage", { session: sessionName, chatId, file, caption });
           break;
       }
     } else {
-      res = await wahaFetch("/api/sendText", { session: sessionName, chatId, text: message });
+      sendResult = await sendToWahaWithRetry("/api/sendText", { session: sessionName, chatId, text: message });
     }
 
-    const responseText = await res.text();
+    const { res, responseText } = sendResult;
     console.log(`WAHA send response [${res.status}]: ${responseText.substring(0, 300)}`);
 
     if (!res.ok) {
